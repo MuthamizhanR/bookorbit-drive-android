@@ -28,12 +28,14 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.webkit.WebViewAssetLoader
+import android.speech.tts.TextToSpeech
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.util.Locale
 import kotlin.concurrent.thread
 
 class MainActivity : AppCompatActivity() {
@@ -44,6 +46,7 @@ class MainActivity : AppCompatActivity() {
     private var isReadingActive = false
     private var pendingCodeVerifier: String? = null
     private var pendingClientId: String? = null
+    private var tts: TextToSpeech? = null
 
     private val filePickerLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -348,6 +351,13 @@ class MainActivity : AppCompatActivity() {
                 val json = JSONObject(responseText)
                 val accessToken = json.getString("access_token")
                 val expiresIn = json.optInt("expires_in", 3600)
+                val refreshToken = json.optString("refresh_token", "")
+                if (refreshToken.isNotEmpty()) {
+                    getSharedPreferences("drive_prefs", MODE_PRIVATE).edit()
+                        .putString("refresh_token", refreshToken)
+                        .putString("client_id", clientId)
+                        .apply()
+                }
                 runOnUiThread {
                     deliverTokenToWebView(accessToken, expiresIn)
                     Toast.makeText(this, "Connected to Google Drive!", Toast.LENGTH_SHORT).show()
@@ -368,16 +378,71 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
+    override fun onDestroy() {
+        tts?.stop()
+        tts?.shutdown()
+        super.onDestroy()
+    }
+
     inner class BookOrbitBridge {
         @JavascriptInterface
         fun startGoogleSignIn(clientId: String) {
             runOnUiThread {
-                if (clientId.isNotBlank()) {
-                    launchGoogleOAuthPkce(clientId)
+                val savedCid = getSharedPreferences("drive_prefs", MODE_PRIVATE).getString("client_id", "") ?: ""
+                val effectiveCid = clientId.ifBlank { savedCid }
+                if (effectiveCid.isNotBlank()) {
+                    launchGoogleOAuthPkce(effectiveCid)
                 } else {
                     showDriveConnectDialog()
                 }
             }
+        }
+
+        @JavascriptInterface
+        fun refreshGoogleToken(): String? {
+            val prefs = getSharedPreferences("drive_prefs", MODE_PRIVATE)
+            val refreshToken = prefs.getString("refresh_token", null) ?: return null
+            val clientId = prefs.getString("client_id", null) ?: return null
+            return try {
+                val conn = (URL("https://oauth2.googleapis.com/token").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
+                }
+                val body = "client_id=${Uri.encode(clientId)}" +
+                    "&refresh_token=${Uri.encode(refreshToken)}" +
+                    "&grant_type=refresh_token"
+                conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+                val json = JSONObject(conn.inputStream.bufferedReader().readText())
+                json.optString("access_token", null)
+            } catch (_: Exception) {
+                null
+            }
+        }
+
+        @JavascriptInterface
+        fun speakText(text: String, rate: Float, pitch: Float) {
+            runOnUiThread {
+                if (tts == null) {
+                    tts = TextToSpeech(this@MainActivity) { status ->
+                        if (status == TextToSpeech.SUCCESS) {
+                            tts?.language = Locale.getDefault()
+                            tts?.setSpeechRate(rate.coerceIn(0.5f, 2.5f))
+                            tts?.setPitch(pitch.coerceIn(0.5f, 2.0f))
+                            tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "bookorbit_tts")
+                        }
+                    }
+                } else {
+                    tts?.setSpeechRate(rate.coerceIn(0.5f, 2.5f))
+                    tts?.setPitch(pitch.coerceIn(0.5f, 2.0f))
+                    tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "bookorbit_tts")
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun stopSpeaking() {
+            runOnUiThread { tts?.stop() }
         }
 
         @JavascriptInterface

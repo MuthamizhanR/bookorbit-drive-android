@@ -70,6 +70,7 @@ export function installDriveBackend(): void {
     name?: string,
     picture?: string,
   ) => {
+    localStorage.setItem('bookorbit:drive-session-mode', 'google-drive')
     googleDrive.saveConfig({
       accessToken,
       expiresAt: Date.now() + Math.max(300, expiresInSeconds || 3600) * 1000,
@@ -82,6 +83,9 @@ export function installDriveBackend(): void {
     }
     await syncWithGoogleDrive()
     window.dispatchEvent(new CustomEvent('bookorbit:drive-synced'))
+    if (window.location.pathname === '/login' || window.location.pathname === '/setup') {
+      window.location.href = '/dashboard'
+    }
   }
 
   // Native Android "Open With / Share to BookOrbit" intent handler

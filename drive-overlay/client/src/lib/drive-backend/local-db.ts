@@ -98,6 +98,7 @@ export interface LibrarySnapshot {
   annotations: LocalAnnotationRecord[]
   collections: LocalCollectionRecord[]
   sessions: LocalReadingSessionRecord[]
+  readingProgressByFile: Record<string, Record<string, unknown>>
   userPreferences: Record<string, unknown>
   readerDefaults: Record<string, unknown>
   readerPreferences: Record<string, Record<string, unknown>>
@@ -113,6 +114,7 @@ export function createEmptySnapshot(): LibrarySnapshot {
     annotations: [],
     collections: [],
     sessions: [],
+    readingProgressByFile: {},
     userPreferences: {
       theme: {},
       display: {},

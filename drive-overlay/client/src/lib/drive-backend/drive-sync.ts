@@ -1,5 +1,6 @@
 import { googleDrive } from './drive-api'
 import { detectBookFormat, mimeTypeForFormat, parseBookFile } from './book-parser'
+import { enrichBookMetadataOnline } from './metadata-enricher'
 import {
   localStore,
   type LibrarySnapshot,
@@ -60,6 +61,27 @@ export async function importBookBlob(
   const snap = await localStore.getSnapshot()
   const parsed = await parseBookFile(blob, fileName)
   const now = new Date().toISOString()
+
+  // Play Books-grade client-side metadata & cover enrichment if cover or description is missing
+  if (!parsed.coverBlob || !parsed.description) {
+    const enriched = await enrichBookMetadataOnline(
+      parsed.title,
+      parsed.authors[0],
+      !parsed.coverBlob,
+    )
+    if (enriched) {
+      if (!parsed.description && enriched.description) parsed.description = enriched.description
+      if (!parsed.publisher && enriched.publisher) parsed.publisher = enriched.publisher
+      if (!parsed.isbn && enriched.isbn13) parsed.isbn = enriched.isbn13
+      if (parsed.authors[0] === 'Unknown Author' && enriched.authors?.length) {
+        parsed.authors = enriched.authors
+      }
+      if (!parsed.coverBlob && enriched.coverBlob) {
+        parsed.coverBlob = enriched.coverBlob
+        parsed.coverMimeType = enriched.coverMimeType || 'image/jpeg'
+      }
+    }
+  }
 
   const bookId = snap.nextId++
   const fileId = snap.nextId++
@@ -227,6 +249,10 @@ function mergeSnapshots(local: LibrarySnapshot, remote: LibrarySnapshot): Librar
     annotations: mergeById(local.annotations, remote.annotations),
     collections: mergeById(local.collections, remote.collections),
     sessions: mergeById(local.sessions, remote.sessions),
+    readingProgressByFile: {
+      ...(remote.readingProgressByFile || {}),
+      ...(local.readingProgressByFile || {}),
+    },
     userPreferences: { ...remote.userPreferences, ...local.userPreferences },
     readerDefaults: { ...remote.readerDefaults, ...local.readerDefaults },
     readerPreferences: { ...remote.readerPreferences, ...local.readerPreferences },

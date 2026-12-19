@@ -13,4 +13,6 @@ android-app/app/src/main/assets/www/
 # Local scratch audit files
 nim_*.txt
 nim_*.md
+nim_swarm_reports/
+android-app/.kotlin/
 .DS_Store

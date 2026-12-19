@@ -201,20 +201,49 @@ export async function handleDriveApiRequest(input: RequestInfo | URL, init?: Req
     return jsonResponse(await getSyncStatus())
   }
 
-  // --- Auth & Session ---
+  // --- Auth & Session (Native Google Sign-In + Offline Local Mode inside BookOrbit's LoginPage) ---
   if (path === '/api/v1/auth/setup-status') {
     return jsonResponse({ needsSetup: false, allowRegistration: false })
   }
   if (path === '/api/v1/auth/login-options') {
-    return jsonResponse({ passwordLoginEnabled: true, allowRegistration: false, oidcProviders: [] })
+    return jsonResponse({
+      passwordLoginEnabled: false,
+      allowRegistration: false,
+      oidcProviders: [
+        {
+          slug: 'google-drive',
+          displayName: 'Google Drive',
+          enabled: true,
+          iconUrl: null,
+          clientId: 'android-google-drive',
+          scopes: 'drive.file',
+        },
+        {
+          slug: 'offline-local',
+          displayName: 'Offline Local Library',
+          enabled: true,
+          iconUrl: null,
+          clientId: 'local',
+          scopes: 'local',
+        },
+      ],
+    })
   }
   if (path === '/api/v1/auth/refresh' && method === 'POST') {
+    const mode = localStorage.getItem('bookorbit:drive-session-mode')
+    if (!googleDrive.isConnected() && !mode) {
+      return jsonResponse({ message: 'Not signed in' }, 401)
+    }
     return jsonResponse({
       accessToken: 'bookorbit-drive-local-token',
       user: buildAuthUser(),
     })
   }
   if (path === '/api/v1/auth/me' || path === '/api/v1/users/me') {
+    const mode = localStorage.getItem('bookorbit:drive-session-mode')
+    if (!googleDrive.isConnected() && !mode) {
+      return jsonResponse({ message: 'Not signed in' }, 401)
+    }
     if (method === 'PATCH' || method === 'PUT') {
       const body = await parseRequestJson(init)
       const snap = await localStore.getSnapshot()
@@ -225,13 +254,15 @@ export async function handleDriveApiRequest(input: RequestInfo | URL, init?: Req
     return jsonResponse(buildAuthUser())
   }
   if (path === '/api/v1/auth/logout') {
+    localStorage.removeItem('bookorbit:drive-session-mode')
+    googleDrive.disconnect()
     return emptyResponse(204)
   }
 
   // --- App Info & Health ---
   if (path === '/api/v1/app-info') {
     return jsonResponse({
-      version: '1.0.0-drive-android',
+      version: '1.1.0-drive-android',
       storageMode: 'google-drive',
       features: {
         googleDrive: true,
@@ -256,20 +287,21 @@ export async function handleDriveApiRequest(input: RequestInfo | URL, init?: Req
     return jsonResponse(buildDefaultLibrary(snap.books.length))
   }
 
-  // --- User Preferences & Theme Sync ---
+  // --- User Preferences & Theme Sync (expects { settings: ... }) ---
   if (path.startsWith('/api/v1/user-preferences')) {
     const subKey = path.replace('/api/v1/user-preferences', '').replace(/^\//, '') || 'root'
     if (method === 'PATCH' || method === 'PUT' || method === 'POST') {
       const body = await parseRequestJson(init)
+      const incoming = (body.settings && typeof body.settings === 'object' ? body.settings : body) as Record<string, unknown>
       snap.userPreferences[subKey] = {
         ...((snap.userPreferences[subKey] as Record<string, unknown>) || {}),
-        ...body,
+        ...incoming,
       }
       await localStore.saveSnapshot(snap)
       scheduleDrivePush()
-      return jsonResponse(snap.userPreferences[subKey])
+      return jsonResponse({ settings: snap.userPreferences[subKey] })
     }
-    return jsonResponse(snap.userPreferences[subKey] || {})
+    return jsonResponse({ settings: snap.userPreferences[subKey] || {} })
   }
 
   // --- Reader Defaults & Preferences ---
@@ -373,7 +405,190 @@ export async function handleDriveApiRequest(input: RequestInfo | URL, init?: Req
     })
   }
 
-  // --- Upload / Book Dock Import ---
+  // --- Dashboard Widgets SSE Stream ---
+  if (path === '/api/v1/dashboard/widgets/stream' && method === 'POST') {
+    const body = await parseRequestJson(init)
+    const widgets = Array.isArray(body.widgets) ? (body.widgets as string[]) : []
+    const continueReading = snap.books
+      .filter((b) => b.status === 'reading' || (b.progressPercent > 0 && b.progressPercent < 95))
+      .sort((a, b) => Date.parse(b.lastReadAt || b.updatedAt) - Date.parse(a.lastReadAt || a.updatedAt))
+      .map(toBookOrbitBook)
+    const recentBooks = [...snap.books]
+      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
+      .slice(0, 12)
+      .map(toBookOrbitBook)
+    const totalSeconds = snap.sessions.reduce((acc, s) => acc + (s.durationSeconds || 0), 0)
+
+    const lines = widgets.map((type) => {
+      let data: unknown = {}
+      switch (type) {
+        case 'CURRENTLY_READING':
+        case 'currently-reading':
+          data = { books: continueReading, total: continueReading.length }
+          break
+        case 'READING_GOAL':
+        case 'reading-goal':
+          data = {
+            year: new Date().getFullYear(),
+            target: 24,
+            completed: snap.books.filter((b) => b.status === 'read').length,
+            books: snap.books.filter((b) => b.status === 'read').map(toBookOrbitBook),
+          }
+          break
+        case 'READING_STREAK':
+        case 'reading-streak':
+          data = { currentStreak: snap.sessions.length > 0 ? 1 : 0, longestStreak: snap.sessions.length > 0 ? 1 : 0, activeToday: snap.sessions.length > 0 }
+          break
+        case 'HIGHLIGHT_OF_THE_DAY':
+        case 'highlight-of-the-day':
+          data = { highlight: snap.annotations[0] || null }
+          break
+        case 'GET_STARTED':
+        case 'get-started':
+          data = { hasLibraries: true, hasBooks: snap.books.length > 0, bookCount: snap.books.length }
+          break
+        case 'PICK_FOR_ME':
+        case 'pick-for-me':
+          data = { books: recentBooks.slice(0, 6) }
+          break
+        case 'TIME_TO_READ':
+        case 'time-to-read':
+          data = { totalSeconds, totalMinutes: Math.round(totalSeconds / 60), books: continueReading }
+          break
+        default:
+          data = { items: [], books: [], total: 0 }
+      }
+      return `data: ${JSON.stringify({ type, failed: false, data })}\n\n`
+    })
+
+    return new Response(lines.join(''), {
+      status: 200,
+      headers: { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache' },
+    })
+  }
+
+  // --- Exact Reading Progress per File (Play Books Phone <-> Tablet Sync) ---
+  const rpMatch = path.match(/^\/api\/v1\/reading-progress\/(\d+)$/)
+  if (rpMatch) {
+    const fileId = rpMatch[1]!
+    const fileIdNum = Number(fileId)
+    if (method === 'DELETE') {
+      if (snap.readingProgressByFile) delete snap.readingProgressByFile[fileId]
+      await localStore.saveSnapshot(snap)
+      scheduleDrivePush()
+      return emptyResponse(204)
+    }
+    if (method === 'PUT' || method === 'PATCH' || method === 'POST') {
+      const body = await parseRequestJson(init)
+      const now = new Date().toISOString()
+      if (!snap.readingProgressByFile) snap.readingProgressByFile = {}
+      const merged = {
+        ...(snap.readingProgressByFile[fileId] || {}),
+        ...body,
+        bookFileId: fileIdNum,
+        updatedAt: now,
+      }
+      snap.readingProgressByFile[fileId] = merged
+      const ownerBook = snap.books.find((b) => b.files.some((f) => f.id === fileIdNum))
+      if (ownerBook) {
+        const pct = Number(body.percentage ?? body.progressPercent ?? body.percentComplete ?? ownerBook.progressPercent)
+        if (Number.isFinite(pct)) ownerBook.progressPercent = Math.max(0, Math.min(100, pct))
+        ownerBook.readingPosition = merged
+        ownerBook.lastReadAt = now
+        ownerBook.updatedAt = now
+        if (ownerBook.progressPercent >= 95) ownerBook.status = 'read'
+        else if (ownerBook.progressPercent > 0 && ownerBook.status === 'unread') ownerBook.status = 'reading'
+      }
+      await localStore.saveSnapshot(snap)
+      scheduleDrivePush()
+      return jsonResponse(merged)
+    }
+    const existing = snap.readingProgressByFile?.[fileId]
+    if (!existing) return jsonResponse(null, 404)
+    return jsonResponse(existing)
+  }
+
+  // --- Books Jump Buckets ---
+  if (path.endsWith('/jump-buckets')) {
+    return jsonResponse([])
+  }
+
+  // --- Chunked Upload Sessions & Book Dock Import ---
+  const uploadSessions = ((globalThis as unknown as { __boUploads?: Map<string, { id: string; filename: string; sizeBytes: number; contentType: string; target: unknown; chunks: Uint8Array[]; receivedBytes: number }> }).__boUploads ??= new Map())
+
+  if (path === '/api/v1/uploads' && method === 'POST') {
+    const body = await parseRequestJson(init)
+    const id = `up_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
+    const session = {
+      id,
+      filename: String(body.filename || 'book.epub'),
+      sizeBytes: Number(body.sizeBytes || 0),
+      contentType: String(body.contentType || 'application/octet-stream'),
+      target: body.target || { kind: 'library', libraryId: 1 },
+      chunks: [] as Uint8Array[],
+      receivedBytes: 0,
+    }
+    uploadSessions.set(id, session)
+    return jsonResponse({
+      id,
+      status: 'receiving',
+      receivedBytes: 0,
+      sizeBytes: session.sizeBytes,
+      chunkSizeBytes: 5 * 1024 * 1024,
+      target: session.target,
+    }, 201)
+  }
+
+  const uploadChunkMatch = path.match(/^\/api\/v1\/uploads\/([^/]+)$/)
+  if (uploadChunkMatch) {
+    const sessionId = uploadChunkMatch[1]!
+    const session = uploadSessions.get(sessionId)
+    if (method === 'DELETE') {
+      uploadSessions.delete(sessionId)
+      return emptyResponse(204)
+    }
+    if (!session) return jsonResponse({ message: 'Upload session not found' }, 404)
+    if (method === 'PATCH' || method === 'PUT') {
+      let bytes = new Uint8Array(0)
+      if (init?.body instanceof Blob) {
+        bytes = new Uint8Array(await init.body.arrayBuffer())
+      } else if (init?.body instanceof ArrayBuffer) {
+        bytes = new Uint8Array(init.body)
+      } else if (ArrayBuffer.isView(init?.body)) {
+        bytes = new Uint8Array(init.body.buffer, init.body.byteOffset, init.body.byteLength)
+      }
+      session.chunks.push(bytes)
+      session.receivedBytes += bytes.byteLength
+    }
+    return jsonResponse({
+      id: session.id,
+      status: 'receiving',
+      receivedBytes: session.receivedBytes,
+      sizeBytes: session.sizeBytes,
+      chunkSizeBytes: 5 * 1024 * 1024,
+      target: session.target,
+    })
+  }
+
+  const uploadCompleteMatch = path.match(/^\/api\/v1\/uploads\/([^/]+)\/complete$/)
+  if (uploadCompleteMatch && method === 'POST') {
+    const sessionId = uploadCompleteMatch[1]!
+    const session = uploadSessions.get(sessionId)
+    if (!session) return jsonResponse({ message: 'Upload session not found' }, 404)
+    const blob = new Blob(session.chunks as BlobPart[], { type: session.contentType })
+    uploadSessions.delete(sessionId)
+    const book = await importBookBlob(blob, session.filename)
+    return jsonResponse({
+      id: session.id,
+      status: 'completed',
+      receivedBytes: session.receivedBytes,
+      sizeBytes: session.sizeBytes,
+      chunkSizeBytes: 5 * 1024 * 1024,
+      target: session.target,
+      bookId: book.id,
+    })
+  }
+
   if (
     (path.startsWith('/api/v1/upload') || path.startsWith('/api/v1/book-dock')) &&
     method === 'POST'
