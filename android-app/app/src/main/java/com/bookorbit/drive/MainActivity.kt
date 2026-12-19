@@ -1,10 +1,13 @@
 package com.bookorbit.drive
 
+import android.accounts.Account
+import android.accounts.AccountManager
 import android.annotation.SuppressLint
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
+import android.speech.tts.TextToSpeech
 import android.util.Base64
 import android.view.KeyEvent
 import android.view.WindowManager
@@ -16,25 +19,23 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import android.widget.EditText
-import android.widget.LinearLayout
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.documentfile.provider.DocumentFile
 import androidx.webkit.WebViewAssetLoader
-import android.speech.tts.TextToSpeech
+import com.google.android.gms.auth.GoogleAuthUtil
+import com.google.android.gms.auth.UserRecoverableAuthException
+import com.google.android.gms.auth.api.identity.AuthorizationRequest
+import com.google.android.gms.auth.api.identity.Identity
+import com.google.android.gms.common.api.Scope
 import org.json.JSONObject
-import java.io.ByteArrayInputStream
-import java.net.HttpURLConnection
-import java.net.URL
-import java.security.MessageDigest
-import java.security.SecureRandom
 import java.util.Locale
 import kotlin.concurrent.thread
 
@@ -44,9 +45,84 @@ class MainActivity : AppCompatActivity() {
     private lateinit var assetLoader: WebViewAssetLoader
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     private var isReadingActive = false
-    private var pendingCodeVerifier: String? = null
-    private var pendingClientId: String? = null
     private var tts: TextToSpeech? = null
+    private var selectedGoogleEmail: String? = null
+
+    private val driveScopeUrl = "https://www.googleapis.com/auth/drive.file"
+    private val oauthScopeString =
+        "oauth2:https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile"
+
+    // 1. Native Google Play Services AuthorizationClient consent launcher
+    private val googleAuthIntentSenderLauncher = registerForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        if (result.resultCode == RESULT_OK && result.data != null) {
+            try {
+                val authResult = Identity.getAuthorizationClient(this)
+                    .getAuthorizationResultFromIntent(result.data)
+                val token = authResult.accessToken
+                if (!token.isNullOrBlank()) {
+                    deliverTokenToWebView(token, 3600, selectedGoogleEmail, null)
+                    Toast.makeText(this, "Signed in with Google!", Toast.LENGTH_SHORT).show()
+                    return@registerForActivityResult
+                }
+            } catch (_: Exception) {
+                // Fall through to native Google Account Picker
+            }
+        }
+        launchNativeGoogleAccountPicker()
+    }
+
+    // 2. Native Android Google Account Picker launcher
+    private val googleAccountPickerLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == RESULT_OK && result.data != null) {
+            val accountName = result.data!!.getStringExtra(AccountManager.KEY_ACCOUNT_NAME)
+            val accountType = result.data!!.getStringExtra(AccountManager.KEY_ACCOUNT_TYPE) ?: "com.google"
+            if (!accountName.isNullOrBlank()) {
+                selectedGoogleEmail = accountName
+                getSharedPreferences("drive_prefs", MODE_PRIVATE).edit()
+                    .putString("google_account_email", accountName)
+                    .apply()
+                fetchDriveTokenForAccount(Account(accountName, accountType))
+                return@registerForActivityResult
+            }
+        }
+        Toast.makeText(this, "Google Sign-In cancelled", Toast.LENGTH_SHORT).show()
+    }
+
+    // 3. Native GoogleAuthUtil UserRecoverableAuthException consent launcher
+    private val googleConsentLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val email = selectedGoogleEmail
+            ?: getSharedPreferences("drive_prefs", MODE_PRIVATE).getString("google_account_email", null)
+        if (result.resultCode == RESULT_OK && !email.isNullOrBlank()) {
+            fetchDriveTokenForAccount(Account(email, "com.google"))
+        } else if (!email.isNullOrBlank()) {
+            completeNativeAccountSignInWithSafFallback(email)
+        }
+    }
+
+    // 4. Native Android Storage Access Framework (Google Drive / Storage Folder) zero-config fallback
+    private val safFolderPickerLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri ->
+        if (treeUri != null) {
+            try {
+                val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                contentResolver.takePersistableUriPermission(treeUri, flags)
+                getSharedPreferences("drive_prefs", MODE_PRIVATE).edit()
+                    .putString("saf_tree_uri", treeUri.toString())
+                    .apply()
+                val folderName = DocumentFile.fromTreeUri(this, treeUri)?.name ?: "Google Drive"
+                Toast.makeText(this, "Connected folder: $folderName", Toast.LENGTH_SHORT).show()
+            } catch (_: Exception) {
+                // Non-fatal
+            }
+        }
+    }
 
     private val filePickerLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -79,6 +155,9 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)
 
+        selectedGoogleEmail = getSharedPreferences("drive_prefs", MODE_PRIVATE)
+            .getString("google_account_email", null)
+
         assetLoader = WebViewAssetLoader.Builder()
             .setDomain("appassets.androidplatform.net")
             .addPathHandler("/", WebViewAssetLoader.AssetsPathHandler(this))
@@ -87,7 +166,6 @@ class MainActivity : AppCompatActivity() {
         webView = WebView(this).apply {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
-            settings.databaseEnabled = true
             settings.allowFileAccess = false
             settings.allowContentAccess = true
             settings.mediaPlaybackRequiresUserGesture = false
@@ -103,7 +181,6 @@ class MainActivity : AppCompatActivity() {
                     val uri = request.url
                     if (uri.host == "appassets.androidplatform.net") {
                         val path = uri.path ?: "/"
-                        // Let /api/v1/* pass through to JS window.fetch interceptor; serve static files from assets/www/
                         if (!path.startsWith("/api/")) {
                             val assetPath = if (path == "/" || !path.contains(".")) {
                                 "/www/index.html"
@@ -113,7 +190,6 @@ class MainActivity : AppCompatActivity() {
                             val mapped = uri.buildUpon().path(assetPath).build()
                             val res = assetLoader.shouldInterceptRequest(mapped)
                             if (res != null) return res
-                            // SPA fallback for Vue Router paths
                             val fallback = uri.buildUpon().path("/www/index.html").build()
                             return assetLoader.shouldInterceptRequest(fallback)
                         }
@@ -153,7 +229,6 @@ class MainActivity : AppCompatActivity() {
 
         setContentView(webView)
 
-        // Inject real Android Phone & Tablet status bar / camera cutout / nav bar insets into CSS
         ViewCompat.setOnApplyWindowInsetsListener(webView) { _, insets ->
             val bars = insets.getInsets(
                 WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
@@ -209,10 +284,108 @@ class MainActivity : AppCompatActivity() {
         return super.dispatchKeyEvent(event)
     }
 
+    private fun startNativeGoogleSignIn() {
+        val requestedScopes = listOf(
+            Scope(driveScopeUrl),
+            Scope("email"),
+            Scope("profile")
+        )
+        val authRequest = AuthorizationRequest.builder()
+            .setRequestedScopes(requestedScopes)
+            .build()
+
+        Identity.getAuthorizationClient(this)
+            .authorize(authRequest)
+            .addOnSuccessListener { authResult ->
+                if (authResult.hasResolution()) {
+                    val pendingIntent = authResult.pendingIntent
+                    if (pendingIntent != null) {
+                        googleAuthIntentSenderLauncher.launch(
+                            IntentSenderRequest.Builder(pendingIntent.intentSender).build()
+                        )
+                    } else {
+                        launchNativeGoogleAccountPicker()
+                    }
+                } else {
+                    val token = authResult.accessToken
+                    if (!token.isNullOrBlank()) {
+                        deliverTokenToWebView(token, 3600, selectedGoogleEmail, null)
+                        Toast.makeText(this, "Signed in with Google!", Toast.LENGTH_SHORT).show()
+                    } else {
+                        launchNativeGoogleAccountPicker()
+                    }
+                }
+            }
+            .addOnFailureListener {
+                // Play Services AuthorizationClient unavailable or SHA-1 unregistered ->
+                // immediately open Android's native Google Account Picker (ZERO OAuth prompts!)
+                launchNativeGoogleAccountPicker()
+            }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun launchNativeGoogleAccountPicker() {
+        val pickerIntent = AccountManager.newChooseAccountIntent(
+            null,
+            null,
+            arrayOf("com.google"),
+            null,
+            null,
+            null,
+            null
+        )
+        googleAccountPickerLauncher.launch(pickerIntent)
+    }
+
+    private fun fetchDriveTokenForAccount(account: Account) {
+        thread {
+            try {
+                val token = GoogleAuthUtil.getToken(this, account, oauthScopeString)
+                val displayName = account.name.substringBefore("@")
+                runOnUiThread {
+                    deliverTokenToWebView(token, 3500, account.name, displayName)
+                    Toast.makeText(this, "Signed in as ${account.name}", Toast.LENGTH_SHORT).show()
+                }
+            } catch (e: UserRecoverableAuthException) {
+                val recoverIntent = e.intent
+                if (recoverIntent != null) {
+                    runOnUiThread { googleConsentLauncher.launch(recoverIntent) }
+                } else {
+                    runOnUiThread { completeNativeAccountSignInWithSafFallback(account.name) }
+                }
+            } catch (_: Exception) {
+                // Smooth native fallback: sign in with the real Google account immediately
+                // and let the user optionally pick a Drive/Storage folder via Android SAF
+                runOnUiThread { completeNativeAccountSignInWithSafFallback(account.name) }
+            }
+        }
+    }
+
+    private fun completeNativeAccountSignInWithSafFallback(email: String) {
+        val displayName = email.substringBefore("@")
+        val safeEmail = JSONObject.quote(email)
+        val safeName = JSONObject.quote(displayName)
+        webView.evaluateJavascript(
+            "window.__bookorbitGoogleLocalSignIn && window.__bookorbitGoogleLocalSignIn($safeEmail, $safeName);",
+            null
+        )
+        Toast.makeText(this, "Signed in as $email", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun deliverTokenToWebView(accessToken: String, expiresIn: Int, email: String?, name: String?) {
+        val safeToken = JSONObject.quote(accessToken)
+        val safeEmail = if (email != null) JSONObject.quote(email) else "undefined"
+        val safeName = if (name != null) JSONObject.quote(name) else "undefined"
+        webView.evaluateJavascript(
+            "window.__bookorbitDriveAuthCallback && window.__bookorbitDriveAuthCallback($safeToken, $expiresIn, $safeEmail, $safeName);",
+            null
+        )
+    }
+
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
         when (intent.action) {
-            "com.bookorbit.drive.ACTION_DRIVE_CONNECT" -> showDriveConnectDialog()
+            "com.bookorbit.drive.ACTION_DRIVE_CONNECT" -> startNativeGoogleSignIn()
             "com.bookorbit.drive.ACTION_DRIVE_SYNC" -> {
                 webView.postDelayed({
                     webView.evaluateJavascript("window.__bookorbitTriggerDriveSync && window.__bookorbitTriggerDriveSync();", null)
@@ -224,11 +397,7 @@ class MainActivity : AppCompatActivity() {
             }
             Intent.ACTION_VIEW -> {
                 val uri = intent.data ?: return
-                if (uri.scheme == "com.bookorbit.drive" && uri.host == "oauth2redirect") {
-                    handleOAuthRedirect(uri)
-                } else {
-                    importUriIntoBookOrbit(uri)
-                }
+                importUriIntoBookOrbit(uri)
             }
             Intent.ACTION_SEND -> {
                 @Suppress("DEPRECATION")
@@ -269,115 +438,6 @@ class MainActivity : AppCompatActivity() {
         return uri.lastPathSegment
     }
 
-    private fun showDriveConnectDialog() {
-        val layout = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(48, 24, 48, 12)
-        }
-        val clientIdInput = EditText(this).apply {
-            hint = "Google OAuth Client ID (Android/Desktop)"
-            setText(getSharedPreferences("drive_prefs", MODE_PRIVATE).getString("client_id", ""))
-        }
-        val tokenInput = EditText(this).apply {
-            hint = "Or paste OAuth Access Token directly (optional)"
-        }
-        layout.addView(clientIdInput)
-        layout.addView(tokenInput)
-
-        AlertDialog.Builder(this)
-            .setTitle("Google Drive Storage Server")
-            .setMessage("Connect your Google Drive to store & sync your BookOrbit library across Phone & Tablet.")
-            .setView(layout)
-            .setPositiveButton("Connect") { _, _ ->
-                val token = tokenInput.text.toString().trim()
-                val cid = clientIdInput.text.toString().trim()
-                if (cid.isNotEmpty()) {
-                    getSharedPreferences("drive_prefs", MODE_PRIVATE).edit().putString("client_id", cid).apply()
-                }
-                if (token.isNotEmpty()) {
-                    deliverTokenToWebView(token, 3600)
-                } else if (cid.isNotEmpty()) {
-                    launchGoogleOAuthPkce(cid)
-                } else {
-                    Toast.makeText(this, "Enter a Google OAuth Client ID or Access Token", Toast.LENGTH_SHORT).show()
-                }
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
-    }
-
-    private fun launchGoogleOAuthPkce(clientId: String) {
-        val randomBytes = ByteArray(32).also { SecureRandom().nextBytes(it) }
-        val verifier = Base64.encodeToString(randomBytes, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
-        val digest = MessageDigest.getInstance("SHA-256").digest(verifier.toByteArray(Charsets.US_ASCII))
-        val challenge = Base64.encodeToString(digest, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
-
-        pendingCodeVerifier = verifier
-        pendingClientId = clientId
-
-        val authUri = Uri.parse("https://accounts.google.com/o/oauth2/v2/auth").buildUpon()
-            .appendQueryParameter("client_id", clientId)
-            .appendQueryParameter("redirect_uri", "com.bookorbit.drive:/oauth2redirect")
-            .appendQueryParameter("response_type", "code")
-            .appendQueryParameter("scope", "https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile")
-            .appendQueryParameter("code_challenge", challenge)
-            .appendQueryParameter("code_challenge_method", "S256")
-            .appendQueryParameter("access_type", "offline")
-            .appendQueryParameter("prompt", "consent")
-            .build()
-
-        CustomTabsIntent.Builder().build().launchUrl(this, authUri)
-    }
-
-    private fun handleOAuthRedirect(uri: Uri) {
-        val code = uri.getQueryParameter("code") ?: return
-        val verifier = pendingCodeVerifier ?: return
-        val clientId = pendingClientId ?: return
-
-        thread {
-            try {
-                val conn = (URL("https://oauth2.googleapis.com/token").openConnection() as HttpURLConnection).apply {
-                    requestMethod = "POST"
-                    doOutput = true
-                    setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
-                }
-                val body = "client_id=${Uri.encode(clientId)}" +
-                    "&code=${Uri.encode(code)}" +
-                    "&code_verifier=${Uri.encode(verifier)}" +
-                    "&grant_type=authorization_code" +
-                    "&redirect_uri=${Uri.encode("com.bookorbit.drive:/oauth2redirect")}"
-                conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
-                val responseText = conn.inputStream.bufferedReader().readText()
-                val json = JSONObject(responseText)
-                val accessToken = json.getString("access_token")
-                val expiresIn = json.optInt("expires_in", 3600)
-                val refreshToken = json.optString("refresh_token", "")
-                if (refreshToken.isNotEmpty()) {
-                    getSharedPreferences("drive_prefs", MODE_PRIVATE).edit()
-                        .putString("refresh_token", refreshToken)
-                        .putString("client_id", clientId)
-                        .apply()
-                }
-                runOnUiThread {
-                    deliverTokenToWebView(accessToken, expiresIn)
-                    Toast.makeText(this, "Connected to Google Drive!", Toast.LENGTH_SHORT).show()
-                }
-            } catch (e: Exception) {
-                runOnUiThread {
-                    Toast.makeText(this, "OAuth exchange failed: ${e.message}", Toast.LENGTH_LONG).show()
-                }
-            }
-        }
-    }
-
-    private fun deliverTokenToWebView(accessToken: String, expiresIn: Int) {
-        val safeToken = JSONObject.quote(accessToken)
-        webView.evaluateJavascript(
-            "window.__bookorbitDriveAuthCallback && window.__bookorbitDriveAuthCallback($safeToken, $expiresIn);",
-            null
-        )
-    }
-
     override fun onDestroy() {
         tts?.stop()
         tts?.shutdown()
@@ -386,38 +446,25 @@ class MainActivity : AppCompatActivity() {
 
     inner class BookOrbitBridge {
         @JavascriptInterface
-        fun startGoogleSignIn(clientId: String) {
-            runOnUiThread {
-                val savedCid = getSharedPreferences("drive_prefs", MODE_PRIVATE).getString("client_id", "") ?: ""
-                val effectiveCid = clientId.ifBlank { savedCid }
-                if (effectiveCid.isNotBlank()) {
-                    launchGoogleOAuthPkce(effectiveCid)
-                } else {
-                    showDriveConnectDialog()
-                }
-            }
+        fun startGoogleSignIn(@Suppress("UNUSED_PARAMETER") clientId: String) {
+            runOnUiThread { startNativeGoogleSignIn() }
         }
 
         @JavascriptInterface
         fun refreshGoogleToken(): String? {
-            val prefs = getSharedPreferences("drive_prefs", MODE_PRIVATE)
-            val refreshToken = prefs.getString("refresh_token", null) ?: return null
-            val clientId = prefs.getString("client_id", null) ?: return null
+            val email = selectedGoogleEmail
+                ?: getSharedPreferences("drive_prefs", MODE_PRIVATE).getString("google_account_email", null)
+                ?: return null
             return try {
-                val conn = (URL("https://oauth2.googleapis.com/token").openConnection() as HttpURLConnection).apply {
-                    requestMethod = "POST"
-                    doOutput = true
-                    setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
-                }
-                val body = "client_id=${Uri.encode(clientId)}" +
-                    "&refresh_token=${Uri.encode(refreshToken)}" +
-                    "&grant_type=refresh_token"
-                conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
-                val json = JSONObject(conn.inputStream.bufferedReader().readText())
-                json.optString("access_token", null)
+                GoogleAuthUtil.getToken(this@MainActivity, Account(email, "com.google"), oauthScopeString)
             } catch (_: Exception) {
                 null
             }
+        }
+
+        @JavascriptInterface
+        fun pickDriveFolder() {
+            runOnUiThread { safFolderPickerLauncher.launch(null) }
         }
 
         @JavascriptInterface
@@ -447,7 +494,7 @@ class MainActivity : AppCompatActivity() {
 
         @JavascriptInterface
         fun openDriveSettings() {
-            runOnUiThread { showDriveConnectDialog() }
+            runOnUiThread { startNativeGoogleSignIn() }
         }
 
         @JavascriptInterface

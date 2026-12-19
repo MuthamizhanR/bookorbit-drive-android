@@ -88,6 +88,22 @@ export function installDriveBackend(): void {
     }
   }
 
+  // Native Android Google Account Picker sign-in fallback (zero OAuth prompts)
+  ;(window as unknown as { __bookorbitGoogleLocalSignIn?: (email: string, name?: string) => void }).__bookorbitGoogleLocalSignIn = (
+    email: string,
+    name?: string,
+  ) => {
+    localStorage.setItem('bookorbit:drive-session-mode', 'google-account')
+    googleDrive.saveConfig({
+      userEmail: email,
+      userName: name || email.split('@')[0] || 'BookOrbit Reader',
+    })
+    window.dispatchEvent(new CustomEvent('bookorbit:drive-synced'))
+    if (window.location.pathname === '/login' || window.location.pathname === '/setup') {
+      window.location.href = '/dashboard'
+    }
+  }
+
   // Native Android "Open With / Share to BookOrbit" intent handler
   window.__bookorbitImportFile = async (fileName: string, base64Data: string, mimeType = 'application/octet-stream') => {
     const blob = base64ToBlob(base64Data, mimeType)

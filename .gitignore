@@ -14,5 +14,6 @@ android-app/app/src/main/assets/www/
 nim_*.txt
 nim_*.md
 nim_swarm_reports/
+nim_swarm_google_signin/
 android-app/.kotlin/
 .DS_Store
