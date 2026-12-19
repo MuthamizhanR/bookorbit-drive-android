@@ -866,7 +866,7 @@ export async function handleDriveApiRequest(input: RequestInfo | URL, init?: Req
     return jsonResponse({ items, data: items, total: items.length, page: 1, pageSize: 100 })
   }
 
-  // --- Collections ---
+  // --- Collections Full CRUD & Book Membership ---
   if (path === '/api/v1/collections') {
     if (method === 'POST') {
       const body = await parseRequestJson(init)
@@ -887,8 +887,69 @@ export async function handleDriveApiRequest(input: RequestInfo | URL, init?: Req
     }
     return jsonResponse(snap.collections.map((c) => ({ ...c, bookCount: c.bookIds.length })))
   }
+  if (path === '/api/v1/collections/membership') {
+    const bookIdsParam = url.searchParams.get('bookIds') || ''
+    const ids = bookIdsParam.split(',').map(Number).filter(Boolean)
+    const membership: Record<number, number[]> = {}
+    for (const id of ids) {
+      membership[id] = snap.collections.filter((c) => c.bookIds.includes(id)).map((c) => c.id)
+    }
+    return jsonResponse(membership)
+  }
+  const colDetailMatch = path.match(/^\/api\/v1\/collections\/(\d+)$/)
+  if (colDetailMatch) {
+    const colId = Number(colDetailMatch[1])
+    const idx = snap.collections.findIndex((c) => c.id === colId)
+    if (idx === -1) return jsonResponse({ message: 'Collection not found' }, 404)
+    if (method === 'DELETE') {
+      snap.collections.splice(idx, 1)
+      await localStore.saveSnapshot(snap)
+      scheduleDrivePush()
+      return emptyResponse(204)
+    }
+    if (method === 'PATCH' || method === 'PUT') {
+      const body = await parseRequestJson(init)
+      const col = snap.collections[idx]!
+      if (typeof body.name === 'string') col.name = body.name
+      if (typeof body.description === 'string' || body.description === null) col.description = body.description as string | null
+      if (typeof body.icon === 'string' || body.icon === null) col.icon = body.icon as string | null
+      col.updatedAt = new Date().toISOString()
+      await localStore.saveSnapshot(snap)
+      scheduleDrivePush()
+    }
+    const c = snap.collections[idx]!
+    return jsonResponse({ ...c, bookCount: c.bookIds.length })
+  }
+  const colBooksMatch = path.match(/^\/api\/v1\/collections\/(\d+)\/books$/)
+  if (colBooksMatch) {
+    const colId = Number(colBooksMatch[1])
+    const col = snap.collections.find((c) => c.id === colId)
+    if (!col) return jsonResponse({ message: 'Collection not found' }, 404)
+    if (method === 'POST') {
+      const body = await parseRequestJson(init)
+      const addIds = Array.isArray(body.bookIds) ? (body.bookIds as number[]) : typeof body.bookId === 'number' ? [body.bookId] : []
+      for (const bid of addIds) {
+        if (!col.bookIds.includes(bid)) col.bookIds.push(bid)
+      }
+      col.updatedAt = new Date().toISOString()
+      await localStore.saveSnapshot(snap)
+      scheduleDrivePush()
+      return jsonResponse({ ...col, bookCount: col.bookIds.length })
+    }
+    if (method === 'DELETE') {
+      const body = await parseRequestJson(init)
+      const remIds = new Set(Array.isArray(body.bookIds) ? (body.bookIds as number[]) : typeof body.bookId === 'number' ? [body.bookId] : [])
+      col.bookIds = col.bookIds.filter((id) => !remIds.has(id))
+      col.updatedAt = new Date().toISOString()
+      await localStore.saveSnapshot(snap)
+      scheduleDrivePush()
+      return jsonResponse({ ...col, bookCount: col.bookIds.length })
+    }
+    const items = snap.books.filter((b) => col.bookIds.includes(b.id)).map(toBookOrbitBook)
+    return jsonResponse({ items, books: items, data: items, total: items.length, page: 1, pageSize: 100, totalPages: 1 })
+  }
 
-  // --- Authors & Series ---
+  // --- Authors & Series Index + Detail Pages ---
   if (path === '/api/v1/authors') {
     const map = new Map<string, { id: number; name: string; bookCount: number }>()
     for (const b of snap.books) {
@@ -901,6 +962,18 @@ export async function handleDriveApiRequest(input: RequestInfo | URL, init?: Req
     const items = Array.from(map.values())
     return jsonResponse({ items, data: items, total: items.length })
   }
+  const authorMatch = path.match(/^\/api\/v1\/authors\/(\d+)(\/books)?$/)
+  if (authorMatch) {
+    const authorId = Number(authorMatch[1])
+    const isBooks = Boolean(authorMatch[2])
+    const matchingBooks = snap.books.filter((b) => b.authors.some((a) => a.id === authorId))
+    const authorObj = matchingBooks[0]?.authors.find((a) => a.id === authorId) || { id: authorId, name: 'Author' }
+    if (isBooks) {
+      const items = matchingBooks.map(toBookOrbitBook)
+      return jsonResponse({ items, books: items, total: items.length })
+    }
+    return jsonResponse({ ...authorObj, bookCount: matchingBooks.length })
+  }
   if (path === '/api/v1/series') {
     const map = new Map<string, { id: number; name: string; bookCount: number }>()
     for (const b of snap.books) {
@@ -912,6 +985,138 @@ export async function handleDriveApiRequest(input: RequestInfo | URL, init?: Req
     }
     const items = Array.from(map.values())
     return jsonResponse({ items, data: items, total: items.length })
+  }
+  const seriesMatch = path.match(/^\/api\/v1\/series\/(\d+)(\/books)?$/)
+  if (seriesMatch) {
+    const seriesId = Number(seriesMatch[1])
+    const isBooks = Boolean(seriesMatch[2])
+    const matchingBooks = snap.books.filter((b) => b.series.some((s) => s.id === seriesId))
+    const seriesObj = matchingBooks[0]?.series.find((s) => s.id === seriesId) || { id: seriesId, name: 'Series' }
+    if (isBooks) {
+      const items = matchingBooks.map(toBookOrbitBook)
+      return jsonResponse({ items, books: items, total: items.length })
+    }
+    return jsonResponse({ ...seriesObj, bookCount: matchingBooks.length })
+  }
+
+  // --- Local Statistics & Reading History ---
+  if (path.startsWith('/api/v1/user-statistics') || path.startsWith('/api/v1/statistics')) {
+    const totalSeconds = snap.sessions.reduce((acc, s) => acc + (s.durationSeconds || 0), 0)
+    const finishedCount = snap.books.filter((b) => b.status === 'read').length
+    const readingCount = snap.books.filter((b) => b.status === 'reading').length
+    return jsonResponse({
+      totalBooks: snap.books.length,
+      booksFinished: finishedCount,
+      booksReading: readingCount,
+      booksUnread: snap.books.length - finishedCount - readingCount,
+      totalReadingSeconds: totalSeconds,
+      totalReadingMinutes: Math.round(totalSeconds / 60),
+      totalSessions: snap.sessions.length,
+      totalAnnotations: snap.annotations.length,
+      currentStreakDays: snap.sessions.length > 0 ? 1 : 0,
+      longestStreakDays: snap.sessions.length > 0 ? 1 : 0,
+      items: [],
+      buckets: [],
+    })
+  }
+  if (path === '/api/v1/reading-history' || path === '/api/v1/reading-history/summary') {
+    const historyBooks = snap.books
+      .filter((b) => b.lastReadAt || b.status === 'read' || b.status === 'reading')
+      .sort((a, b) => Date.parse(b.lastReadAt || b.updatedAt) - Date.parse(a.lastReadAt || a.updatedAt))
+      .map((b) => ({
+        id: b.id,
+        bookId: b.id,
+        book: toBookOrbitBook(b),
+        status: b.status,
+        progressPercent: b.progressPercent,
+        rating: b.rating,
+        startedAt: b.createdAt,
+        finishedAt: b.status === 'read' ? b.updatedAt : null,
+        lastReadAt: b.lastReadAt || b.updatedAt,
+      }))
+    return jsonResponse({
+      items: historyBooks,
+      total: historyBooks.length,
+      finishedCount: historyBooks.filter((x) => x.status === 'read').length,
+      readingCount: historyBooks.filter((x) => x.status === 'reading').length,
+    })
+  }
+
+  // --- Global Annotations Notebook & Markdown/JSON Export ---
+  if (path === '/api/v1/annotations/export') {
+    const fmt = url.searchParams.get('format') || 'markdown'
+    if (fmt === 'json') {
+      return new Response(JSON.stringify(snap.annotations, null, 2), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json', 'Content-Disposition': 'attachment; filename="bookorbit-annotations.json"' },
+      })
+    }
+    const md = snap.annotations
+      .map((a) => {
+        const book = snap.books.find((b) => b.id === a.bookId)
+        return `### ${book?.title || 'Book'}\n> ${a.text}\n${a.note ? `\nNote: ${a.note}\n` : ''}\n---`
+      })
+      .join('\n\n')
+    return new Response(md || '# No annotations yet\n', {
+      status: 200,
+      headers: { 'Content-Type': 'text/markdown; charset=utf-8', 'Content-Disposition': 'attachment; filename="bookorbit-annotations.md"' },
+    })
+  }
+  if (path === '/api/v1/annotations/overview' || path === '/api/v1/annotations/books' || path === '/api/v1/annotations') {
+    const items = snap.annotations.map((a) => {
+      const book = snap.books.find((b) => b.id === a.bookId)
+      return { ...a, bookTitle: book?.title || 'Book', book: book ? toBookOrbitBook(book) : null }
+    })
+    return jsonResponse({ items, data: items, total: items.length, books: snap.books.filter((b) => snap.annotations.some((a) => a.bookId === b.id)).map(toBookOrbitBook) })
+  }
+
+  // --- Audiobooks Manifest & Playback State ---
+  const audioManifestMatch = path.match(/^\/api\/v1\/audiobooks\/(\d+)\/manifest$/)
+  if (audioManifestMatch) {
+    const bookId = Number(audioManifestMatch[1])
+    const book = snap.books.find((b) => b.id === bookId)
+    if (!book) return jsonResponse({ message: 'Audiobook not found' }, 404)
+    const audioFiles = book.files.filter((f) => f.format === 'm4b' || f.format === 'mp3')
+    return jsonResponse({
+      bookId: book.id,
+      title: book.title,
+      coverUrl: book.hasCover ? `/api/v1/books/${book.id}/cover` : null,
+      tracks: audioFiles.map((f, idx) => ({
+        id: f.id,
+        index: idx,
+        title: f.fileName,
+        url: `/api/v1/books/files/${f.id}/serve`,
+        mimeType: f.mimeType,
+        sizeBytes: f.sizeBytes,
+      })),
+      chapters: [],
+    })
+  }
+  const audioStateMatch = path.match(/^\/api\/v1\/audiobooks\/(\d+)\/playback-state$/)
+  if (audioStateMatch) {
+    const key = `audio:${audioStateMatch[1]}`
+    if (method === 'PUT' || method === 'PATCH' || method === 'POST') {
+      const body = await parseRequestJson(init)
+      if (!snap.readingProgressByFile) snap.readingProgressByFile = {}
+      snap.readingProgressByFile[key] = { ...(snap.readingProgressByFile[key] || {}), ...body, updatedAt: new Date().toISOString() }
+      await localStore.saveSnapshot(snap)
+      scheduleDrivePush()
+      return jsonResponse(snap.readingProgressByFile[key])
+    }
+    return jsonResponse(snap.readingProgressByFile?.[key] || { positionSeconds: 0, playbackRate: 1 })
+  }
+
+  // --- Native Android TTS Preferences & Position ---
+  if (path.startsWith('/api/v1/tts/preferences') || path.startsWith('/api/v1/tts/position')) {
+    const key = `tts:${path}`
+    if (method === 'PUT' || method === 'PATCH' || method === 'POST') {
+      const body = await parseRequestJson(init)
+      snap.userPreferences[key] = { ...((snap.userPreferences[key] as Record<string, unknown>) || {}), ...body }
+      await localStore.saveSnapshot(snap)
+      scheduleDrivePush()
+      return jsonResponse(snap.userPreferences[key])
+    }
+    return jsonResponse(snap.userPreferences[key] || { rate: 1.0, pitch: 1.0, provider: 'android-native-tts' })
   }
 
   // --- Endpoints expecting raw arrays ---

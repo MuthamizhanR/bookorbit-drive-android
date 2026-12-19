@@ -15,5 +15,7 @@ nim_*.txt
 nim_*.md
 nim_swarm_reports/
 nim_swarm_google_signin/
+nim_swarm_full_local/
 android-app/.kotlin/
+*.jks
 .DS_Store

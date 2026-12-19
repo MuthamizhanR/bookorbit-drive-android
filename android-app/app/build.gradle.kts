@@ -12,13 +12,29 @@ android {
         applicationId = "com.bookorbit.drive"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3
-        versionName = "1.2.0-drive"
+        versionCode = 4
+        versionName = "1.3.0-drive"
+    }
+
+    signingConfigs {
+        create("release") {
+            storeFile = file("../bookorbit-release.jks")
+            storePassword = System.getenv("BOOKORBIT_KEYSTORE_PASS") ?: "bookorbit2026"
+            keyAlias = "bookorbit"
+            keyPassword = System.getenv("BOOKORBIT_KEY_PASS") ?: "bookorbit2026"
+            enableV1Signing = true
+            enableV2Signing = true
+            enableV3Signing = true
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("release")
+        }
+        debug {
+            signingConfig = signingConfigs.getByName("release")
         }
     }
 

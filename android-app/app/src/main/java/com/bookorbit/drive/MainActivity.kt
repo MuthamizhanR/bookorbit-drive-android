@@ -105,7 +105,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    // 4. Native Android Storage Access Framework (Google Drive / Storage Folder) zero-config fallback
+    // 4. Native Android Storage Access Framework (Google Drive / Storage Folder) real read/write sync
     private val safFolderPickerLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocumentTree()
     ) { treeUri ->
@@ -117,9 +117,10 @@ class MainActivity : AppCompatActivity() {
                     .putString("saf_tree_uri", treeUri.toString())
                     .apply()
                 val folderName = DocumentFile.fromTreeUri(this, treeUri)?.name ?: "Google Drive"
-                Toast.makeText(this, "Connected folder: $folderName", Toast.LENGTH_SHORT).show()
-            } catch (_: Exception) {
-                // Non-fatal
+                Toast.makeText(this, "Connected storage folder: $folderName — scanning books...", Toast.LENGTH_SHORT).show()
+                scanSafFolderIntoBookOrbit(treeUri)
+            } catch (e: Exception) {
+                Toast.makeText(this, "Folder permission error: ${e.message}", Toast.LENGTH_LONG).show()
             }
         }
     }
@@ -142,10 +143,11 @@ class MainActivity : AppCompatActivity() {
         filePathCallback = null
     }
 
+    // Multi-file picker (shows Google Drive directly in Android's system sidebar!)
     private val directImportLauncher = registerForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        for (uri in uris) {
             importUriIntoBookOrbit(uri)
         }
     }
@@ -369,7 +371,47 @@ class MainActivity : AppCompatActivity() {
             "window.__bookorbitGoogleLocalSignIn && window.__bookorbitGoogleLocalSignIn($safeEmail, $safeName);",
             null
         )
-        Toast.makeText(this, "Signed in as $email", Toast.LENGTH_SHORT).show()
+        val existingTree = getSharedPreferences("drive_prefs", MODE_PRIVATE).getString("saf_tree_uri", null)
+        if (existingTree != null) {
+            scanSafFolderIntoBookOrbit(Uri.parse(existingTree))
+            Toast.makeText(this, "Signed in as $email", Toast.LENGTH_SHORT).show()
+        } else {
+            Toast.makeText(this, "Signed in as $email — select your Drive/Books folder to sync", Toast.LENGTH_LONG).show()
+            safFolderPickerLauncher.launch(null)
+        }
+    }
+
+    private fun scanSafFolderIntoBookOrbit(treeUri: Uri) {
+        thread {
+            try {
+                val root = DocumentFile.fromTreeUri(this, treeUri) ?: return@thread
+                val exts = setOf("epub", "pdf", "cbz", "cbr", "m4b", "m4a", "mp3")
+                var importedCount = 0
+                fun walk(dir: DocumentFile, depth: Int) {
+                    if (depth > 3) return
+                    for (doc in dir.listFiles()) {
+                        if (doc.isDirectory) {
+                            walk(doc, depth + 1)
+                        } else {
+                            val name = doc.name ?: continue
+                            val ext = name.substringAfterLast('.', "").lowercase()
+                            if (ext in exts) {
+                                importUriIntoBookOrbit(doc.uri)
+                                importedCount++
+                            }
+                        }
+                    }
+                }
+                walk(root, 0)
+                runOnUiThread {
+                    if (importedCount > 0) {
+                        Toast.makeText(this, "Synced $importedCount books from storage folder", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            } catch (_: Exception) {
+                // Non-fatal
+            }
+        }
     }
 
     private fun deliverTokenToWebView(accessToken: String, expiresIn: Int, email: String?, name: String?) {
