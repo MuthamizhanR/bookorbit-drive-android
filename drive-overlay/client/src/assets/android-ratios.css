@@ -1,0 +1,74 @@
+/*
+ * BookOrbit Android Phone & Tablet Screen-Ratio & Safe-Area Adaptations
+ *
+ * Strictly preserves 100% of BookOrbit's original theme, colors, typography,
+ * surfaces, glow, icons, and component design. Only adapts viewport height,
+ * Android system bar / camera cutout safe-area insets, and phone/tablet
+ * screen-ratio proportions.
+ */
+
+:root {
+  --android-inset-top: env(safe-area-inset-top, 0px);
+  --android-inset-bottom: env(safe-area-inset-bottom, 0px);
+  --android-inset-left: env(safe-area-inset-left, 0px);
+  --android-inset-right: env(safe-area-inset-right, 0px);
+}
+
+html,
+body,
+#app {
+  min-height: 100dvh;
+  overscroll-behavior-y: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Respect Android status bar, camera notch, and gesture nav bar without altering shell visuals */
+.app-shell {
+  min-height: 100dvh;
+  padding-top: var(--android-inset-top);
+  padding-bottom: var(--android-inset-bottom);
+  padding-left: var(--android-inset-left);
+  padding-right: var(--android-inset-right);
+}
+
+.app-shell-inset {
+  height: calc(100dvh - var(--android-inset-top) - var(--android-inset-bottom)) !important;
+}
+
+/* Phone portrait (e.g., 9:19.5 / 9:20) — tighter outer gutter so book covers stay well-proportioned */
+@media (max-width: 639px) {
+  :root {
+    --shell-gap: 0.5rem;
+    --shell-content-gutter: 0.5rem;
+  }
+
+  .app-shell-scroll {
+    padding-bottom: calc(1rem + var(--android-inset-bottom));
+  }
+}
+
+/* Tablet portrait & compact landscape (640px – 1024px, e.g., 10:16 / 4:3 / 16:10) */
+@media (min-width: 640px) and (max-width: 1024px) {
+  :root {
+    --shell-gap: 0.625rem;
+    --shell-content-gutter: 0.75rem;
+  }
+}
+
+/* Wide Android tablets in landscape (16:10 / 16:9, >= 1025px) */
+@media (min-width: 1025px) and (pointer: coarse) {
+  :root {
+    --shell-gap: 0.75rem;
+    --shell-content-gutter: 0.875rem;
+  }
+}
+
+/* Reader full-screen edge-to-edge with safe-area awareness */
+[data-reader-root],
+.reader-shell {
+  height: 100dvh;
+  padding-top: var(--android-inset-top);
+  padding-bottom: var(--android-inset-bottom);
+  padding-left: var(--android-inset-left);
+  padding-right: var(--android-inset-right);
+}

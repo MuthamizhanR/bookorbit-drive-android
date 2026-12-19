@@ -1,0 +1,16 @@
+# Upstream clone & build outputs
+bookorbit-src/
+**/node_modules/
+**/dist/
+
+# Android Gradle & packaged web assets
+android-app/.gradle/
+android-app/build/
+android-app/app/build/
+android-app/app/src/main/assets/www/
+*.apk
+
+# Local scratch audit files
+nim_*.txt
+nim_*.md
+.DS_Store

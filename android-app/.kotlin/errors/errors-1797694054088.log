@@ -1,0 +1,14 @@
+kotlin version: 2.0.21
+error message: The daemon has terminated unexpectedly on startup attempt #1 with error code: 0. The daemon process output:
+    ... (23 more lines)
+    24. 	at java.logging/java.util.logging.LogManager.initializeGlobalHandlers(LogManager.java:2424)
+    25. 	at java.logging/java.util.logging.LogManager$RootLogger.accessCheckedHandlers(LogManager.java:2526)
+    26. 	at java.logging/java.util.logging.Logger.getHandlers(Logger.java:2090)
+    27. 	at java.logging/java.util.logging.Logger.log(Logger.java:977)
+    28. 	at java.logging/java.util.logging.Logger.doLog(Logger.java:1007)
+    29. 	at java.logging/java.util.logging.Logger.log(Logger.java:1030)
+    30. 	at java.logging/java.util.logging.Logger.info(Logger.java:1803)
+    31. 	at org.jetbrains.kotlin.daemon.KotlinCompileDaemonBase.mainImpl(KotlinCompileDaemon.kt:112)
+    32. 	at org.jetbrains.kotlin.daemon.KotlinCompileDaemon.main(KotlinCompileDaemon.kt:191)
+    33. Kotlin compile daemon is ready
+

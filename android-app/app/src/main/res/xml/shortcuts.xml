@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="drive_connect"
+        android:enabled="true"
+        android:shortcutShortLabel="@string/shortcut_drive_connect_short"
+        android:shortcutLongLabel="@string/shortcut_drive_connect_long">
+        <intent
+            android:action="com.bookorbit.drive.ACTION_DRIVE_CONNECT"
+            android:targetPackage="com.bookorbit.drive"
+            android:targetClass="com.bookorbit.drive.MainActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="drive_sync"
+        android:enabled="true"
+        android:shortcutShortLabel="@string/shortcut_drive_sync_short"
+        android:shortcutLongLabel="@string/shortcut_drive_sync_long">
+        <intent
+            android:action="com.bookorbit.drive.ACTION_DRIVE_SYNC"
+            android:targetPackage="com.bookorbit.drive"
+            android:targetClass="com.bookorbit.drive.MainActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="import_book"
+        android:enabled="true"
+        android:shortcutShortLabel="@string/shortcut_import_book_short"
+        android:shortcutLongLabel="@string/shortcut_import_book_long">
+        <intent
+            android:action="com.bookorbit.drive.ACTION_IMPORT_BOOK"
+            android:targetPackage="com.bookorbit.drive"
+            android:targetClass="com.bookorbit.drive.MainActivity" />
+    </shortcut>
+</shortcuts>

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">BookOrbit</string>
+    <string name="shortcut_drive_connect_short">Google Drive</string>
+    <string name="shortcut_drive_connect_long">Connect Google Drive Storage</string>
+    <string name="shortcut_drive_sync_short">Sync Drive</string>
+    <string name="shortcut_drive_sync_long">Sync Library with Google Drive</string>
+    <string name="shortcut_import_book_short">Import Book</string>
+    <string name="shortcut_import_book_long">Import EPUB / PDF / CBZ Book</string>
+</resources>
